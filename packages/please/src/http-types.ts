@@ -33,6 +33,7 @@ export type ContentTypeKind = ContentTypeMap[ContentType];
 
 // Status code mapping
 export interface StatusCodeMap {
+  0: 'NETWORK_ERROR'; // Network/connection error
   200: 'SUCCESS';
   201: 'CREATED';
   204: 'NO_CONTENT';
@@ -40,6 +41,7 @@ export interface StatusCodeMap {
   401: 'UNAUTHORIZED';
   403: 'FORBIDDEN';
   404: 'NOT_FOUND';
+  408: 'REQUEST_TIMEOUT';
   422: 'VALIDATION_ERROR';
   500: 'INTERNAL_ERROR';
 }

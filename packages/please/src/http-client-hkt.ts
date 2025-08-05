@@ -1,5 +1,10 @@
-import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
-// Remove Result dependency - use HKT Response types directly
+// Native fetch API implementation - no external dependencies
+// Note: fetch API is available in Node.js 18+
+
+// Type declarations for Node.js fetch API (Node 18+)
+type FetchResponse = globalThis.Response;
+type FetchRequestInit = globalThis.RequestInit;
+
 import { HttpMethod, ExtractPathParams, ContentType } from './http-types';
 import { HttpRequest, RequestOptions, createRequest } from './request-types';
 import {
@@ -19,9 +24,33 @@ import {
 } from './endpoint-types';
 import { version } from '../package.json';
 
-// HKT-based HttpClient
+// Fetch-based error classes
+export class FetchError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly statusText: string,
+    public readonly response?: FetchResponse,
+    message?: string
+  ) {
+    super(message || `HTTP ${status}: ${statusText}`);
+    this.name = 'FetchError';
+  }
+}
+
+export class FetchTimeoutError extends Error {
+  constructor(timeout: number) {
+    super(`Request timeout after ${timeout}ms`);
+    this.name = 'FetchTimeoutError';
+  }
+}
+
+// HKT-based HttpClient with native fetch
 export class HktHttpClient<Endpoints extends ApiEndpoints = {}> {
-  private instance: AxiosInstance;
+  private readonly config: {
+    baseUrl: string;
+    headers: Record<string, string>;
+    timeout: number;
+  };
   private registry?: EndpointRegistry<Endpoints>;
 
   constructor(
@@ -33,22 +62,22 @@ export class HktHttpClient<Endpoints extends ApiEndpoints = {}> {
       endpoints?: Endpoints;
     }
   ) {
-    this.instance = axios.create({
-      baseURL: baseUrl,
+    this.config = {
+      baseUrl: baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl,
       headers: {
         'User-Agent': `please/${version}; ${options?.appName || 'HKT-Client'}`,
         'Content-Type': 'application/json',
         ...options?.headers,
       },
       timeout: options?.timeout || 30000,
-    });
+    };
 
     if (options?.endpoints) {
       this.registry = new EndpointRegistry(options.endpoints);
     }
   }
 
-  // Type-safe request method with HKT
+  // Type-safe request method with native fetch
   async request<
     Path extends string,
     Method extends HttpMethod,
@@ -63,41 +92,107 @@ export class HktHttpClient<Endpoints extends ApiEndpoints = {}> {
     try {
       const request = createRequest(method, path, options);
       const processedPath = this.processPath(path, options?.pathParams as ExtractPathParams<Path>);
+      
+      // Build URL with query parameters
+      const url = new URL(processedPath, this.config.baseUrl);
+      if (options?.query) {
+        Object.entries(options.query).forEach(([key, value]) => {
+          if (value !== undefined && value !== null) {
+            url.searchParams.append(key, String(value));
+          }
+        });
+      }
 
-      const axiosConfig: AxiosRequestConfig = {
+      // Create AbortController for timeout
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), this.config.timeout);
+      
+      // Merge signal if provided
+      if (options?.signal) {
+        options.signal.addEventListener('abort', () => controller.abort());
+      }
+
+      // Prepare fetch options
+      const fetchOptions: FetchRequestInit = {
         method,
-        url: processedPath,
-        headers: options?.headers,
-        params: options?.query,
-        data: (options as any)?.body,
-        signal: options?.signal,
+        headers: {
+          ...this.config.headers,
+          ...options?.headers,
+        },
+        signal: controller.signal,
       };
 
-      const response = await this.instance.request(axiosConfig);
-      const successResponse = createSuccessResponse(
-        response.status as any,
-        response.data,
-        response.headers as Record<string, string>
-      );
+      // Add body for non-GET requests
+      if (method !== 'GET' && method !== 'HEAD' && (options as any)?.body) {
+        const body = (options as any).body;
+        if (typeof body === 'object') {
+          fetchOptions.body = JSON.stringify(body);
+        } else {
+          fetchOptions.body = body;
+        }
+      }
 
-      return successResponse as SuccessResponse<ResponseData>;
-    } catch (error: any) {
-      if (axios.isAxiosError(error)) {
-        const statusCode = error.response?.status || 500;
+      const response = await fetch(url.toString(), fetchOptions);
+      clearTimeout(timeoutId);
+
+      // Parse response data
+      let responseData: any;
+      const contentType = response.headers.get('content-type') || '';
+      
+      if (contentType.includes('application/json')) {
+        responseData = await response.json();
+      } else if (contentType.includes('text/')) {
+        responseData = await response.text();
+      } else {
+        responseData = await response.arrayBuffer();
+      }
+
+      // Convert headers to record
+      const headers: Record<string, string> = {};
+      response.headers.forEach((value: string, key: string) => {
+        headers[key] = value;
+      });
+
+      if (response.ok) {
+        const successResponse = createSuccessResponse(
+          response.status as any,
+          responseData,
+          headers
+        );
+        return successResponse as SuccessResponse<ResponseData>;
+      } else {
         const errorResponse = createErrorResponse(
-          statusCode as any,
-          error.response?.data?.error || error.message,
-          error.response?.headers as Record<string, string>
+          response.status as any,
+          responseData?.error || responseData?.message || response.statusText,
+          headers
         );
         return errorResponse as ErrorResponse<ErrorType>;
       }
+    } catch (error: any) {
+      if (error.name === 'AbortError') {
+        const timeoutError = createErrorResponse(
+          408,
+          'Request timeout',
+          {}
+        );
+        return timeoutError as ErrorResponse<ErrorType>;
+      }
       
-      const unknownErrorResponse = createErrorResponse(
+      if (error instanceof TypeError && error.message.includes('fetch')) {
+        const networkError = createErrorResponse(
+          0,
+          'Network error: Unable to connect',
+          {}
+        );
+        return networkError as ErrorResponse<ErrorType>;
+      }
+      
+      const unknownError = createErrorResponse(
         500,
-        'Unknown error occurred',
+        error.message || 'Unknown error occurred',
         {}
       );
-      return unknownErrorResponse as ErrorResponse<ErrorType>;
+      return unknownError as ErrorResponse<ErrorType>;
     }
   }
 
@@ -185,6 +280,19 @@ export class HktHttpClient<Endpoints extends ApiEndpoints = {}> {
       ...this.options,
       endpoints,
     });
+  }
+
+  // Additional fetch-specific configuration
+  setUserAgent(userAgent: string): HktHttpClient<Endpoints> {
+    return this.setHeaders({ 'User-Agent': userAgent });
+  }
+
+  setContentType(contentType: string): HktHttpClient<Endpoints> {
+    return this.setHeaders({ 'Content-Type': contentType });
+  }
+
+  setAuthorization(token: string, type: 'Bearer' | 'Basic' = 'Bearer'): HktHttpClient<Endpoints> {
+    return this.setHeaders({ 'Authorization': `${type} ${token}` });
   }
 
   // Utility methods
