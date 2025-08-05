@@ -1,50 +1,209 @@
-# Please 패키지
+# Please 패키지 🚀
 
 ## 개요
 
-`Please`는 axios, got, node-fetch 같은 HTTP Request Client 라이브러리입니다.
+`Please`는 **HKT(Higher-Kinded Types)** 기반의 타입 안전 HTTP 클라이언트 라이브러리입니다.
 
-기존 라이브러리들을 사용하지 않고 새롭게 만들게 된 이유는 하기를 참고하시기 바랍니다.
+기존 HTTP 클라이언트들의 한계를 극복하고 다음을 목표로 합니다:
 
-- ROP Pattern(`@boostbrothers/result`)을 적용하기 위해서
-- SDK 생성/관리/사용의 어려움을 우회하기 위해서
+- **완전한 타입 안전성**: 컴파일 타임에 모든 API 호출 검증
+- **ROP Pattern**: `@bbros/result`를 통한 안전한 에러 핸들링  
+- **OpenAPI 통합**: 자동 타입 생성 및 추론
+- **개발자 경험**: 직관적이고 강력한 API
 
-### 🚨 **중요 참고사항**은 하기를 참고하시기 바랍니다.
+### 🚨 **주요 특징**
 
-- axios 래핑 구현체이므로 axios의 설정을 따라갑니다.
-- 요청의 반환값은 Result 객체입니다.
-- HttpClient 생성자 초기화 시, [openapi-typescript](https://openapi-ts.dev/)의 생성된 타입을 넣어주면 url 부터 parameters, response까지 추론됩니다.
-
-## 사용 방법
-
-```javascript
-import { HttpClient } from '@boostbrothers/please';
-import { paths } from '../models/server';
-
-const API = new HttpClient('Server Base URL', { /* default options */});
-
-const resp: Result<ErrorResponse, SuccessResponse> = API.GET('url', { /* request options */});
-```
-
-Please의 요청 반환 값은 Result 패키지로 래핑되어 있습니다.
-
-### HttpClient Default Options
-
-- `headers`: 기본 헤더
-- `timeout`: 요청 만료 시간(default: 0)
-
-### Request Options
-
-- `headers`: HTTP Headers
-- `path`: URL Path Parameters
-- `query`: GET Query Parameters
-- `body`: POST, PUT, PATCH, DELETE의 Body Data
-- `signal`: AbortSignal Instance
+- HKT 기반 타입 시스템으로 완전한 타입 안전성 보장
+- 타입 가드를 통한 안전한 에러 핸들링 (Result 패턴 대신)
+- OpenAPI TypeScript 완벽 지원
+- Path parameters, Query parameters, Request body 타입 추론
+- Response 타입 자동 추론 및 검증
+- 취소 가능한 요청 (AbortSignal)
+- Builder 패턴 지원
 
 ## 설치 방법
-
-Node.js와 npm이 설치되어 있어야 합니다.
 
 ```bash
 npm install @boostbrothers/please
 ```
+
+## 사용 방법
+
+### 1. 기본 사용법
+
+```typescript
+import { createHktHttpClient } from '@boostbrothers/please';
+
+const client = createHktHttpClient('https://api.example.com', {
+  appName: 'MyApp',
+  timeout: 5000,
+  headers: {
+    'Authorization': 'Bearer token',
+  },
+});
+
+// 타입 안전한 GET 요청
+const usersResult = await client.GET<'/users', { users: User[] }>('/users', {
+  query: { page: 1, limit: 10 },
+});
+
+// HKT Response 타입으로 안전한 에러 핸들링
+if (isSuccessResponse(usersResult)) {
+  console.log('Users:', usersResult.data);
+} else {
+  console.error('Error:', usersResult.data);
+}
+```
+
+### 2. Path Parameters (완전 타입 안전)
+
+```typescript
+// Path 매개변수 타입이 자동으로 추론됩니다
+const userResult = await client.GET<'/users/{id}', User>('/users/{id}', {
+  pathParams: { id: 123 }, // TypeScript가 타입을 검증
+});
+
+const updateResult = await client.PUT<'/users/{id}', UpdateUserDto, User>('/users/{id}', {
+  pathParams: { id: 123 },
+  body: { name: 'Updated Name' },
+});
+```
+
+### 3. 엔드포인트 기반 클라이언트
+
+```typescript
+import { createEndpoint, ApiEndpoints } from '@boostbrothers/please';
+
+// 타입 안전한 엔드포인트 정의
+const userEndpoints = {
+  'GET /users': createEndpoint('GET', '/users', async (req) => {
+    // 핸들러 구현
+    return {
+      statusCode: 200,
+      data: [] as User[],
+      // ... 기타 응답 필드
+    };
+  }),
+  'POST /users': createEndpoint('POST', '/users', async (req) => {
+    return {
+      statusCode: 201,
+      data: newUser,
+    };
+  }),
+} satisfies ApiEndpoints;
+
+const client = createHktHttpClient('https://api.example.com', {
+  endpoints: userEndpoints,
+});
+
+// 엔드포인트 기반 요청
+const result = await client.requestEndpoint('GET /users');
+```
+
+### 4. Builder 패턴
+
+```typescript
+import { httpClientBuilder } from '@boostbrothers/please';
+
+const client = httpClientBuilder()
+  .baseUrl('https://api.example.com')
+  .headers({ 'Authorization': 'Bearer token' })
+  .timeout(10000)
+  .appName('MyApp')
+  .build(endpoints);
+```
+
+### 5. OpenAPI 통합
+
+```typescript
+import { HktHttpClient } from '@boostbrothers/please';
+import { paths } from './generated/api-types'; // openapi-typescript로 생성
+
+const client = new HktHttpClient<paths>('https://api.example.com');
+
+// OpenAPI 스키마에서 모든 타입이 자동 추론됩니다
+const result = await client.GET('/users/{id}', {
+  pathParams: { id: 123 }, // 스키마에서 자동 검증
+});
+```
+
+### 6. 에러 핸들링
+
+```typescript
+import { isSuccessResponse, isErrorResponse } from '@boostbrothers/please';
+
+const result = await client.GET<'/users/{id}', User>('/users/{id}', {
+  pathParams: { id: 999 },
+});
+
+if (isSuccessResponse(result)) {
+  console.log('User:', result.data);
+  console.log('Status:', result.statusCode);
+} else {
+  console.error('Error status:', result.statusCode);
+  console.error('Error data:', result.data);
+  
+  if (result.statusCode === 404) {
+    console.log('User not found');
+  } else if (result.statusCode >= 500) {
+    console.log('Server error');
+  }
+}
+```
+
+### 7. 요청 취소
+
+```typescript
+const controller = new AbortController();
+
+setTimeout(() => controller.abort(), 5000);
+
+const result = await client.GET<'/slow-endpoint', any>('/slow-endpoint', {
+  signal: controller.signal,
+});
+```
+
+## API 레퍼런스
+
+### HktHttpClient 메서드
+
+- `GET<Path, ResponseData>(path, options?)`: GET 요청
+- `POST<Path, Body, ResponseData>(path, options?)`: POST 요청
+- `PUT<Path, Body, ResponseData>(path, options?)`: PUT 요청
+- `PATCH<Path, Body, ResponseData>(path, options?)`: PATCH 요청
+- `DELETE<Path, ResponseData>(path, options?)`: DELETE 요청
+- `setHeaders(headers)`: 헤더 설정
+- `setTimeout(ms)`: 타임아웃 설정
+- `withEndpoints(endpoints)`: 엔드포인트 설정
+
+### Request Options
+
+```typescript
+interface RequestOptions<Path, Method, Body> {
+  query?: Record<string, string | number | boolean>;
+  headers?: Record<string, string>;
+  pathParams?: ExtractPathParams<Path>; // 자동 추론
+  body?: Body; // Method에 따라 조건부
+  signal?: AbortSignal;
+}
+```
+
+## 마이그레이션 가이드
+
+### 기존 HttpClient에서 HktHttpClient로
+
+```typescript
+// 기존 코드
+import { HttpClient } from '@boostbrothers/please';
+const client = new HttpClient('https://api.example.com');
+
+// 새로운 코드
+import { createHktHttpClient } from '@boostbrothers/please';
+const client = createHktHttpClient('https://api.example.com');
+```
+
+기존 API는 하위 호환성을 위해 유지됩니다.
+
+## 라이센스
+
+ISC
